@@ -92,6 +92,9 @@ def admin(logs, trusted, limit):
         elif what == "Admin login successful" and not known:
             problems.append(event(f"admin:{e.get('user')}@{ip}", "critical",
                                   f"{e.get('user')} signed in to the FortiGate from {ip}, outside your trusted networks"))
+        elif what == "Configuration changed":
+            problems.append(event(f"config:{e.get('user')}:{e.get('ui')}", "warning",
+                                  f"{e.get('user')} changed the FortiGate's settings through {e.get('ui') or 'an unknown session'}"))
         elif e.get("level") in ("alert", "emergency") or "conserve" in (what + e.get("msg", "")).lower():
             problems.append(event(f"system:{e.get('logid')}", "critical", f"FortiGate: {e.get('msg') or what}"[:200]))
     for ip, n in fails.items():

@@ -217,3 +217,5 @@ dialog .prompt { display: block; margin-bottom: 6px; }
   .path li:not(:last-child)::after { border-top: 0; border-left: 2px solid var(--line); left: 7px; top: 22px; bottom: -12px; right: auto; }
   th, td { padding-inline: 12px; }
 }
+
+.servers-pick { align-items: center; margin-bottom: 12px; } .servers-pick .seg { flex-wrap: wrap; }

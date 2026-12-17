@@ -9,7 +9,7 @@ Flask app that watches the servers, sites, deploys, internet lines, AWS account 
 | Overview | see every open problem, the servers with their last 6 hours, and any charts you pinned |
 | A server | read its history, open container and service logs, and ask it 12 ready-made questions (top processes, biggest folders, open ports, recent errors and so on) |
 | Sites | check every public site, its certificate, which app servers are in service, and each commit from push to live. Links to Grafana, Jenkins, SonarQube and the other admin tools |
-| Metrics | chart anything in Prometheus, from 19 ready-made charts or your own PromQL. Drag to zoom, pin to Overview |
+| Metrics | chart anything in Prometheus, from 19 ready-made charts or your own PromQL, for all servers or one. Drag to zoom, pin to Overview |
 | AWS | run AWS CLI commands that read, from buttons or by typing |
 | Activity | see resolved problems and who did what |
 
@@ -66,7 +66,7 @@ The dashboard cannot report its own server going down. Have Prometheus on `10.10
 | AWS | the AWS CLI on `10.10.0.1`, with that server's role |
 | Sites | one ordinary request to each every two minutes, from `10.10.0.1` |
 | Load balancer, builds, commits | the status files that the front door's own controllers write |
-| Metrics page | Prometheus on `10.10.0.2` |
+| Metrics page | Prometheus on `10.10.0.2`, which collects from `10.10.0.1`, `10.10.0.2` and `10.10.0.6`. If it is down, the one on `10.10.0.6`, when there is one |
 | Backups | result and finish time of each systemd job |
 
 ## What raises an alert

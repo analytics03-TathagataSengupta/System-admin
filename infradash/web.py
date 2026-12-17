@@ -159,7 +159,8 @@ def create_app(cfg=None, start=True):
                                gateway=cfg["internet"]["gateway"],
                                relay=next((h["id"] for h in cfg["hosts"] if h.get("ssh") and
                                            h["ssh"] == cfg["internet"].get("via_ssh")), ""), region=cfg["aws"]["region"],
-                               checks=diag.menu(), door=cfg.get("frontdoor") or {}, base=request.script_root, prometheus=(cfg.get("prometheus") or {}).get("url", ""))
+                               checks=diag.menu(), door=cfg.get("frontdoor") or {}, base=request.script_root, prometheus=next(iter(prom.urls), ""),
+                               servers=(cfg.get("prometheus") or {}).get("servers") or {})
 
     @app.get("/healthz")
     def healthz():
@@ -198,7 +199,7 @@ def create_app(cfg=None, start=True):
             start, end = (request.args.get(k, type=float) for k in ("start", "end"))
             if start is None or end is None or not 60 <= end - start <= 90 * 86400:
                 abort(400)
-            return jsonify(prom.range(q, start, end))
+            return jsonify(prom.range(q, start, end, request.args.get("server", "")))
         except PromError as e:
             return jsonify(error=str(e)), 502
 

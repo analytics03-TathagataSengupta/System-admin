@@ -25,7 +25,7 @@
   </div>
 </header>
 <p id="offline" class="banner" role="alert" hidden></p>
-<main id="view" data-gateway="{{ gateway }}" data-region="{{ region }}" data-prometheus="{{ prometheus }}" data-relay="{{ relay }}" data-admin="{{ door.admin or '' }}" data-tools="{{ (door.tools or [])|tojson|forceescape }}" data-checks="{{ checks|tojson|forceescape }}"><p class="muted">Loading…</p></main>
+<main id="view" data-gateway="{{ gateway }}" data-region="{{ region }}" data-prometheus="{{ prometheus }}" data-relay="{{ relay }}" data-servers="{{ servers|tojson|forceescape }}" data-admin="{{ door.admin or '' }}" data-tools="{{ (door.tools or [])|tojson|forceescape }}" data-checks="{{ checks|tojson|forceescape }}"><p class="muted">Loading…</p></main>
 <div id="toast" role="status" hidden></div>
 <dialog id="confirm">
   <form method="dialog">

@@ -136,8 +136,12 @@ frontdoor:
     - [Ops dashboard, /ops/]
     - [SonarQube, /sonarqube/]
 
+# The first address that answers is used. 10.10.0.2 collects from all three servers;
+# 10.10.0.6 takes over when that one is down, if Prometheus runs there.
 prometheus:
-  url: http://10.10.0.2:9090
+  urls: [http://10.10.0.2:9090, http://10.10.0.6:9090]
+  # Prometheus "server" label: the id of that server under hosts
+  servers: {db-server: lb-db, app-server: baremetal, standby-server: aws-failover}
 
 aws:
   region: ap-south-2

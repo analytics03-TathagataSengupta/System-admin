@@ -387,6 +387,7 @@ function serverPage(id) {
       fact("Swap used", y?.swap != null && pct(y.swap)), fact("Hottest sensor", y?.temperature && `${Math.round(y.temperature)} °C`), fact("Answered, 24 h", `${availability(s)} of ${s.availability.checks} checks`)),
     s.deep && s.status !== "standby" && h("section", {}, h("div", { class: "head" }, h("h2", {}, "Ask this server"), h("span", { class: "muted" }, "Runs now and changes nothing.")),
       h("div", { class: "chips" }, CHECKS.map(c => h("button", { onclick: () => openDiag(s, c) }, c.title)))),
+    Object.entries(SERVERS).filter(([, v]) => v === s.id).map(([label]) => h("p", { class: "lead" }, h("a", { href: "#/metrics", onclick: () => { M.server = label; } }, "Prometheus charts for this server"))),
     historySection("host"), h("div", { class: "two", style: { "margin-top": "36px" } }, h("div", { class: "stack" }, checks, disks, vms), services), apps];
 }
 async function activityPage() {

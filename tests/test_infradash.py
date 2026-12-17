@@ -170,11 +170,31 @@ class AwsCommands(unittest.TestCase):
 
 class Prom(unittest.TestCase):
     def test_range_fills_gaps_and_orders(self):
-        p = prom.Prometheus({"url": "http://x"})
+        p = prom.Prometheus({"urls": ["http://x"]})
         data = {"result": [{"metric": {"a": "1"}, "values": [[0, "1"], [30, "NaN"]]}, {"metric": {"a": "2"}, "values": [[60, "5"]]}]}
         with mock.patch.object(p, "get", return_value=data):
             r = p.range("q", 0, 60)
         self.assertEqual([s["values"] for s in r["series"]], [[None] * 4 + [5.0], [1.0] + [None] * 4])
+
+
+    def test_one_server_only(self):
+        p = prom.Prometheus({"urls": ["http://x"]})
+        data = {"result": [{"metric": {"server": s}, "values": [[0, "1"]]} for s in ("db", "app")]}
+        with mock.patch.object(p, "get", return_value=data):
+            self.assertEqual([s["labels"]["server"] for s in p.range("q", 0, 60, "db")["series"]], ["db"])
+
+    def test_next_address_when_the_first_is_down(self):
+        p = prom.Prometheus({"urls": ["http://a", "http://b"]})
+        asked = []
+
+        def get(url, **kw):
+            asked.append(url[:8])
+            if url.startswith("http://a"):
+                raise prom.requests.ConnectTimeout()
+            return mock.Mock(json=lambda: {"status": "success", "data": 1})
+        with mock.patch.object(prom.requests, "get", side_effect=get):
+            self.assertEqual([p.get("x"), p.get("x")], [1, 1])
+        self.assertEqual(asked, ["http://a", "http://b", "http://b"])
 
 
 class Deep(unittest.TestCase):
@@ -273,6 +293,11 @@ class Firewall(unittest.TestCase):
         rows, problems = firewall.threats(logs, [], 1000)
         self.assertEqual(len(rows), 3)
         self.assertEqual({p["key"] for p in problems}, {"burst:8.8.8.1", "passed:8.8.8.2:worm", "inside:192.168.1.5:botnet"})
+
+    def test_settings_change_names_who_and_where(self):
+        p = firewall.admin([{"logdesc": "Configuration changed", "level": "alert", "user": "system", "ui": "ssh(10.0.0.5)"}], [], 5)
+        self.assertEqual([(x["severity"], x["message"]) for x in p],
+                         [("warning", "system changed the FortiGate's settings through ssh(10.0.0.5)")])
 
     def test_rule_change_is_described(self):
         a = {"1": {"name": "web", "status": "disable"}}

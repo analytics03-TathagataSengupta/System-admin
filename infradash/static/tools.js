@@ -10,7 +10,7 @@ const PRESETS = [
     ["Disk used", '100 * (1 - node_filesystem_avail_bytes{fstype=~"ext4|xfs"} / node_filesystem_size_bytes)', "percent"],
     ["Disk space left", 'node_filesystem_avail_bytes{mountpoint="/"}', "bytes"],
     ["Hours until disk is full", '(node_filesystem_avail_bytes{mountpoint="/"} / -deriv(node_filesystem_avail_bytes{mountpoint="/"}[1h]) / 3600) > 0 < 240', "number"],
-    ["Load per core", 'node_load5 / on (instance) count by (instance) (node_cpu_seconds_total{mode="idle"})', "number"],
+    ["Load per core", 'max by (server) (node_load5) / count by (server) (node_cpu_seconds_total{mode="idle"})', "number"],
     ["Network in", 'sum by (server) (rate(node_network_receive_bytes_total{device=~"e.*|wg0"}[5m]))', "rate"],
     ["Network out", 'sum by (server) (rate(node_network_transmit_bytes_total{device=~"e.*|wg0"}[5m]))', "rate"],
     ["Disk busy", "100 * rate(node_disk_io_time_seconds_total[5m])", "percent"],
@@ -34,11 +34,14 @@ function compact(v) {
 const UNITS = { percent: v => v == null ? "–" : `${+v.toFixed(v < 10 ? 1 : 0)}%`, bytes: v => v != null && v < 0 ? `-${bytes(-v)}` : bytes(v), rate, number: compact };
 const CAP = { percent: 100 };
 const store = (k, v) => v === undefined ? JSON.parse(localStorage.getItem(`idash.${k}`) || "null") : localStorage.setItem(`idash.${k}`, JSON.stringify(v));
-const M = { tab: "explore", query: PRESETS[0][1][0][1], title: "CPU used", unit: "percent", span: "86400", zoom: null, live: false, mode: "chart", data: null, slots: {}, names: null, seq: 0 };
+const M = { tab: "explore", query: PRESETS[0][1][0][1], title: "CPU used", unit: "percent", span: "86400", zoom: null, live: false, server: "", shows: "", data: null, slots: {}, names: null, seq: 0 };
 
+const SERVERS = JSON.parse(view.dataset.servers); // Prometheus label: host id
+const serverHost = label => state.hosts.find(x => x.id === SERVERS[label]);
+const serverName = label => serverHost(label) ? `${serverHost(label).address} (${label})` : label;
 const seriesName = l => {
   const { __name__: n, ...rest } = l, keep = Object.entries(rest).filter(([k]) => !(k === "job" && rest.server) && !(k === "instance" && rest.server) && k !== "fstype");
-  return keep.length ? keep.map(([k, v]) => k === "server" ? v : `${k}=${v}`).join(", ") : n || "Result";
+  return keep.length ? keep.map(([k, v]) => k === "server" ? serverName(v) : `${k}=${v}`).join(", ") : n || "Result";
 };
 const pins = () => store("pins") || [];
 function segment(items, now, set) {
@@ -50,7 +53,7 @@ async function metricsPage() {
   if (M.tab === "targets") {
     const t = await api("/api/prom/targets");
     return [...head, h("section", {}, h("div", { class: "head" }, h("h2", {}, `${t.filter(x => x.health === "up").length} of ${t.length} targets up`)), h("div", { class: "panel" },
-      table(["Job", "State", "Address", "Problem", ">Scrape time"], t.map(x => [x.job, badge(x.health === "up" ? "ok" : "down", x.health === "up" ? "Up" : "Down"), x.url, h("span", { class: "muted" }, x.error || "–"), `${Math.round(x.seconds * 1000)} ms`]))))];
+      table(["Job", "State", "Server", "Address", "Problem", ">Scrape time"], t.map(x => [x.job, badge(x.health === "up" ? "ok" : "down", x.health === "up" ? "Up" : "Down"), x.server ? serverName(x.server) : "–", x.url, h("span", { class: "muted" }, x.error || "–"), `${Math.round(x.seconds * 1000)} ms`]))))];
   }
   if (M.tab === "rules") {
     const r = await api("/api/prom/rules");
@@ -73,14 +76,16 @@ async function metricsPage() {
   setTimeout(runQuery);
   return [...head, h("div", { class: "explore" },
     h("aside", { "aria-label": "Ready-made charts" }, PRESETS.map(([g, items]) => h("div", {}, h("h3", {}, g), items.map(([t, q, u]) => h("button", { class: "preset", "aria-pressed": String(q === M.query), onclick: () => explore(q, t, u) }, t))))),
-    h("div", { class: "explore-main" }, form,
+    h("div", { class: "explore-main" },
+      h("div", { class: "head servers-pick" }, segment([["", "All servers"], ...Object.keys(SERVERS).filter(serverHost).map(k => [k, serverHost(k).address])], M.server, v => { M.server = v; render(); }),
+        M.server && h("a", { href: `#/server/${SERVERS[M.server]}` }, serverHost(M.server).name)), form,
       h("div", { class: "head controls" }, segment(SPANS, M.zoom ? "" : M.span, v => { M.span = v; M.zoom = null; render(); }), M.zoom && h("button", { onclick: () => { M.zoom = null; render(); } }, "Reset zoom"),
         h("div", { class: "end" }, h("label", { class: "pick" }, "Unit ", h("select", { onchange: e => { M.unit = e.target.value; drawQuery(); } }, [["number", "Number"], ["percent", "Percent"], ["bytes", "Bytes"], ["rate", "Bits per second"]].map(([v, t]) => h("option", { value: v, selected: v === M.unit }, t)))),
           h("label", { class: "pick" }, h("input", { type: "checkbox", checked: M.live, onchange: e => { M.live = e.target.checked; if (M.live) { M.zoom = null; runQuery(); } } }), " Live"))),
       h("div", { id: "result" }, h("div", { class: "panel chart big" }, h("p", { class: "muted" }, "Loading…")))))];
 }
 function explore(query, title, unit) {
-  Object.assign(M, { tab: "explore", query: query.trim(), title, unit, zoom: null, data: null, slots: {} });
+  Object.assign(M, { tab: "explore", query: query.trim(), title, unit, zoom: null, data: null, slots: {}, shows: "" });
   if (location.hash === "#/metrics") render(); else location.hash = "#/metrics";
 }
 /* Complete the metric name under the cursor. */
@@ -110,17 +115,22 @@ async function suggest(box, list) {
   });
   if (!M.names) try { M.names = await api("/api/prom/metrics"); } catch { /* typing still works without suggestions */ }
 }
-const rangeUrl = (q, start, end) => `/api/prom/range?query=${encodeURIComponent(q)}&start=${start}&end=${end}`;
+const rangeUrl = (q, start, end, server = "") => `/api/prom/range?query=${encodeURIComponent(q)}&start=${start}&end=${end}&server=${encodeURIComponent(server)}`;
 async function runQuery() {
   const me = ++M.seq, end = M.zoom ? M.zoom[1] : Math.floor(Date.now() / 1000), start = M.zoom ? M.zoom[0] : end - Number(M.span);
   $("#result")?.classList.add("loading");
   try {
-    const data = await api(rangeUrl(M.query, start, end));
+    const data = await api(rangeUrl(M.query, start, end, M.server));
     if (me !== M.seq) return; // a newer query replaced this one
     M.data = data;
-    // A series keeps its colour while it stays on the chart.
-    const ids = data.series.map(s => JSON.stringify(s.labels)), kept = Object.entries(M.slots).filter(([k]) => ids.includes(k));
-    M.slots = kept.length ? Object.fromEntries(kept) : Object.fromEntries(ids.slice(0, SLOTS).map((k, i) => [k, i + 1]));
+    // A series keeps its colour while it stays on the chart. Another query or server fills the free ones.
+    const ids = data.series.map(s => JSON.stringify(s.labels)), shows = M.query + M.server;
+    M.slots = Object.fromEntries(Object.entries(M.slots).filter(([k]) => ids.includes(k)));
+    if (M.shows !== shows) ids.forEach(k => {
+      const free = [...Array(SLOTS).keys()].map(i => i + 1).find(i => !Object.values(M.slots).includes(i));
+      if (free && !M.slots[k]) M.slots[k] = free;
+    });
+    M.shows = shows;
     drawQuery();
   } catch (e) {
     if (me === M.seq) $("#result")?.replaceChildren(h("div", { class: "panel pad" }, h("p", { class: "form-error", role: "alert" }, e.message)));
@@ -144,6 +154,9 @@ function drawQuery() {
     } }), h("i", { class: "swatch", style: { background: slot ? `var(--series-${slot})` : "transparent" } }), seriesName(s.labels)),
     fmt(s.values.findLast(x => x != null)), fmt(v.length ? Math.min(...v) : null), fmt(v.length ? v.reduce((a, b) => a + b, 0) / v.length : null), fmt(v.length ? Math.max(...v) : null)];
   });
+  const off = M.server && !d.series.length && serverHost(M.server);
+  if (off) card.append(h("p", { class: "muted" }, off.status === "standby" ? `${off.address} sent nothing in this period: it is switched off until it is needed. A longer period shows when it last ran.`
+    : `This query has no result for ${off.address} in this period.`));
   box.replaceChildren(card, d.series.length ? h("div", { class: "panel" }, table(["Series", ">Latest", ">Lowest", ">Average", ">Highest"], rows), d.total > d.series.length && h("p", { class: "setup" }, `Showing ${d.series.length} of ${d.total} series. Narrow the query to see the rest.`)) : "");
   lineChart(card, { times: d.times, format: fmt, cap: CAP[M.unit], label: M.title || M.query, height: 320, onzoom: (a, b) => { M.zoom = [a, Math.max(b, a + 300)]; M.live = false; render(); },
     series: shown.map(s => ({ name: seriesName(s.labels), values: s.values, color: `var(--series-${M.slots[JSON.stringify(s.labels)]})` })) });
