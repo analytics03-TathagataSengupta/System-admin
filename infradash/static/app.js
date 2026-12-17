@@ -132,6 +132,7 @@ function alertList() {
   paint();
   return [state.alerts.length > 3 && h("div", { class: "head controls alert-tools" }, h("div", { class: "seg" }, [["all", "All"], ["critical", "Critical"], ["warning", "Warnings"]].map(([k, t]) =>
     h("button", { "aria-pressed": String(F.severity === k), onclick: e => { F.severity = k; e.currentTarget.parentNode.childNodes.forEach(b => b.setAttribute("aria-pressed", String(b === e.currentTarget))); e.currentTarget.blur(); paint(); } }, `${t} (${count(k)})`))),
+    "Notification" in window && h("button", { id: "notify", onclick: toggleNotify }, notifying() ? "Stop notifying me" : "Notify me"),
     search("alertfilter", F.text, "Filter problems", v => { F.text = v; paint(); })), list];
 }
 function alertRow(a) {
@@ -387,7 +388,7 @@ function serverPage(id) {
       fact("Swap used", y?.swap != null && pct(y.swap)), fact("Hottest sensor", y?.temperature && `${Math.round(y.temperature)} °C`), fact("Answered, 24 h", `${availability(s)} of ${s.availability.checks} checks`)),
     s.deep && s.status !== "standby" && h("section", {}, h("div", { class: "head" }, h("h2", {}, "Ask this server"), h("span", { class: "muted" }, "Runs now and changes nothing.")),
       h("div", { class: "chips" }, CHECKS.map(c => h("button", { onclick: () => openDiag(s, c) }, c.title)))),
-    Object.entries(SERVERS).filter(([, v]) => v === s.id).map(([label]) => h("p", { class: "lead" }, h("a", { href: "#/metrics", onclick: () => { M.server = label; } }, "Prometheus charts for this server"))),
+    Object.entries(SERVERS).filter(([, v]) => v === s.id).map(([label]) => h("p", { class: "lead" }, h("a", { href: "#/metrics", onclick: () => { M.server = label; M.tab = "board"; M.zoom = null; } }, "Prometheus charts for this server"))),
     historySection("host"), h("div", { class: "two", style: { "margin-top": "36px" } }, h("div", { class: "stack" }, checks, disks, vms), services), apps];
 }
 async function activityPage() {
@@ -424,9 +425,28 @@ async function render() {
     try { await loadHistory(...history, !old); } catch (e) { historyKey = ""; toast(e.message); }
   }
 }
+/* Desktop notifications, for as long as the dashboard is open in some tab. */
+const notifying = () => "Notification" in window && Notification.permission === "granted" && localStorage.getItem("idash.notify") === "1";
+let known = null;
+async function toggleNotify(e) {
+  e.currentTarget.blur();
+  if (notifying()) { localStorage.removeItem("idash.notify"); toast("Notifications are off"); return render(); }
+  if (await Notification.requestPermission() !== "granted") return toast("This browser blocks notifications for this page. Allow them in its site settings.");
+  localStorage.setItem("idash.notify", "1");
+  toast("You will get a notification for each new critical problem while this page is open in a tab"); render();
+}
+function announce() {
+  const critical = state.alerts.filter(a => a.severity === "critical"), fresh = known ? critical.filter(a => !known.has(a.id)) : [];
+  known = new Set(critical.map(a => a.id));
+  if (!fresh.length || !notifying()) return;
+  const n = new Notification(fresh.length === 1 ? "Critical problem" : `${fresh.length} new critical problems`, { body: fresh.slice(0, 4).map(a => a.message).join("\n"), tag: `idash-${fresh[0].id}` });
+  n.onclick = () => { focus(); location.hash = "#/"; n.close(); };
+}
 async function refresh() {
   try {
     state = await api("/api/state");
+    announce();
+    if (document.hidden) return;
     const b = $("#offline");
     b.hidden = !state.hosts.every(x => ["down", "standby"].includes(x.status));
     b.textContent = "No server answers at all. The fault may be this machine's own network or WireGuard connection.";
@@ -445,5 +465,6 @@ addEventListener("hashchange", () => { document.activeElement?.blur(); scrollTo(
 let resizeTimer;
 addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => { if ($("#history") && state) { historyKey = ""; render(); } }, 200); });
 refresh();
-setInterval(() => { if (!document.hidden) refresh(); }, 10000);
+let turn = 0;
+setInterval(() => { turn++; if (!document.hidden || (notifying() && turn % 6 === 0)) refresh(); }, 10000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });

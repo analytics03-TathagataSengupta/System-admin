@@ -354,6 +354,17 @@ class Alerts(unittest.TestCase):
         self.m.poll(self.s)
         self.assertEqual(self.s.snapshot["status"], "unknown")
 
+    def test_mail_groups_critical_alerts_only(self):
+        m = self.m
+        m.mailer = "/bin/mailer"
+        m.notify("WARNING: w"), m.notify("CRITICAL: disk full", True), m.notify("CRITICAL: mysql down", True)
+        with mock.patch("infradash.monitor.subprocess.run") as run:
+            self.assertTrue(m.send_mail())
+            self.assertFalse(m.send_mail())
+        run.assert_called_once()
+        self.assertIn("Infra dashboard: disk full and 1 more", run.call_args[0][0])
+        self.assertNotIn("WARNING", run.call_args[1]["input"])
+
     def test_standby_is_fine_until_it_is_needed(self):
         c = config(self.dir.name)
         c["hosts"].append(c["hosts"][0] | {"id": "b", "name": "B", "standby_for": "a", "ssh": None})

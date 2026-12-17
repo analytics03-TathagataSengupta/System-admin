@@ -219,3 +219,6 @@ dialog .prompt { display: block; margin-bottom: 6px; }
 }
 
 .servers-pick { align-items: center; margin-bottom: 12px; } .servers-pick .seg { flex-wrap: wrap; }
+.note-row { display: flex; gap: 12px 16px; align-items: center; flex-wrap: wrap; margin-bottom: 16px; }
+.board-tools { margin-top: 20px; } .chart .space { height: 198px; } #board section { margin-top: 24px; } #board section:first-child { margin-top: 0; }
+#alertfilter { margin-left: 0; } #notify { margin-left: auto; }

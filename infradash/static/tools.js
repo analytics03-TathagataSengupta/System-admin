@@ -34,7 +34,30 @@ function compact(v) {
 const UNITS = { percent: v => v == null ? "–" : `${+v.toFixed(v < 10 ? 1 : 0)}%`, bytes: v => v != null && v < 0 ? `-${bytes(-v)}` : bytes(v), rate, number: compact };
 const CAP = { percent: 100 };
 const store = (k, v) => v === undefined ? JSON.parse(localStorage.getItem(`idash.${k}`) || "null") : localStorage.setItem(`idash.${k}`, JSON.stringify(v));
-const M = { tab: "explore", query: PRESETS[0][1][0][1], title: "CPU used", unit: "percent", span: "86400", zoom: null, live: false, server: "", shows: "", data: null, slots: {}, names: null, seq: 0 };
+/* Every chart here has one line per server, so a server keeps one colour on the whole board. */
+const BOARD = [
+  ["Server", [
+    ["CPU used", PRESETS[0][1][0][1], "percent"],
+    ["Memory used", "100 * (1 - sum by (server) (node_memory_MemAvailable_bytes) / sum by (server) (node_memory_MemTotal_bytes))", "percent"],
+    ["Main disk used", '100 * (1 - max by (server) (node_filesystem_avail_bytes{mountpoint="/"}) / max by (server) (node_filesystem_size_bytes{mountpoint="/"}))', "percent"],
+    ["Disk busy", "100 * max by (server) (rate(node_disk_io_time_seconds_total[5m]))", "percent"],
+    ["Load per core", PRESETS[0][1][5][1], "number"],
+    ["Swap used", "sum by (server) (node_memory_SwapTotal_bytes - node_memory_SwapFree_bytes)", "bytes"],
+    ["Network in", PRESETS[0][1][6][1], "rate"],
+    ["Network out", PRESETS[0][1][7][1], "rate"],
+    ["Open connections", "max by (server) (node_netstat_Tcp_CurrEstab)", "number"],
+    ["Files open", "max by (server) (node_filefd_allocated)", "number"]]],
+  ["MySQL", [
+    ["Connections", "max by (server) (mysql_global_status_threads_connected)", "number"],
+    ["Share of connection limit", "100 * max by (server) (mysql_global_status_threads_connected) / max by (server) (mysql_global_variables_max_connections)", "percent"],
+    ["Queries per second", "sum by (server) (rate(mysql_global_status_queries[5m]))", "number"],
+    ["Slow queries per minute", "60 * sum by (server) (rate(mysql_global_status_slow_queries[10m]))", "number"],
+    ["Reads served from memory", "100 * (1 - sum by (server) (rate(mysql_global_status_innodb_buffer_pool_reads[5m])) / sum by (server) (rate(mysql_global_status_innodb_buffer_pool_read_requests[5m])))", "percent"],
+    ["Temporary tables written to disk, per minute", "60 * sum by (server) (rate(mysql_global_status_created_tmp_disk_tables[5m]))", "number"],
+    ["Refused connections per hour", 'sum by (server) (increase(mysql_global_status_connection_errors_total{error="max_connections"}[1h]))', "number"],
+    ["Failed logins per minute", "60 * sum by (server) (rate(mysql_global_status_aborted_connects[10m]))", "number"]]],
+];
+const M = { tab: "board", query: PRESETS[0][1][0][1], title: "CPU used", unit: "percent", span: "86400", zoom: null, live: false, server: "", shows: "", data: null, slots: {}, names: null, seq: 0 };
 
 const SERVERS = JSON.parse(view.dataset.servers); // Prometheus label: host id
 const serverHost = label => state.hosts.find(x => x.id === SERVERS[label]);
@@ -48,8 +71,9 @@ function segment(items, now, set) {
   return h("div", { class: "seg" }, items.map(([v, t]) => h("button", { type: "button", "aria-pressed": String(v === now), onclick: () => set(v) }, t)));
 }
 async function metricsPage() {
-  const tabs = segment([["explore", "Explore"], ["targets", "Targets"], ["rules", "Alert rules"], ["status", "Server"]], M.tab, v => { M.tab = v; render(); });
+  const tabs = segment([["board", "Board"], ["explore", "Explore"], ["targets", "Targets"], ["rules", "Alert rules"], ["status", "Server"]], M.tab, v => { M.tab = v; render(); });
   const head = [h("div", { class: "head" }, h("h1", {}, "Metrics"), h("div", { class: "end" }, view.dataset.prometheus && h("a", { href: view.dataset.prometheus, target: "_blank", rel: "noopener noreferrer" }, "Open Prometheus"))), tabs];
+  if (M.tab === "board") return [...head, ...boardPage()];
   if (M.tab === "targets") {
     const t = await api("/api/prom/targets");
     return [...head, h("section", {}, h("div", { class: "head" }, h("h2", {}, `${t.filter(x => x.health === "up").length} of ${t.length} targets up`)), h("div", { class: "panel" },
@@ -77,12 +101,67 @@ async function metricsPage() {
   return [...head, h("div", { class: "explore" },
     h("aside", { "aria-label": "Ready-made charts" }, PRESETS.map(([g, items]) => h("div", {}, h("h3", {}, g), items.map(([t, q, u]) => h("button", { class: "preset", "aria-pressed": String(q === M.query), onclick: () => explore(q, t, u) }, t))))),
     h("div", { class: "explore-main" },
-      h("div", { class: "head servers-pick" }, segment([["", "All servers"], ...Object.keys(SERVERS).filter(serverHost).map(k => [k, serverHost(k).address])], M.server, v => { M.server = v; render(); }),
-        M.server && h("a", { href: `#/server/${SERVERS[M.server]}` }, serverHost(M.server).name)), form,
+      serverPicker(), form,
       h("div", { class: "head controls" }, segment(SPANS, M.zoom ? "" : M.span, v => { M.span = v; M.zoom = null; render(); }), M.zoom && h("button", { onclick: () => { M.zoom = null; render(); } }, "Reset zoom"),
         h("div", { class: "end" }, h("label", { class: "pick" }, "Unit ", h("select", { onchange: e => { M.unit = e.target.value; drawQuery(); } }, [["number", "Number"], ["percent", "Percent"], ["bytes", "Bytes"], ["rate", "Bits per second"]].map(([v, t]) => h("option", { value: v, selected: v === M.unit }, t)))),
           h("label", { class: "pick" }, h("input", { type: "checkbox", checked: M.live, onchange: e => { M.live = e.target.checked; if (M.live) { M.zoom = null; runQuery(); } } }), " Live"))),
       h("div", { id: "result" }, h("div", { class: "panel chart big" }, h("p", { class: "muted" }, "Loading…")))))];
+}
+function serverPicker() {
+  return h("div", { class: "head servers-pick" }, segment([["", "All servers"], ...Object.keys(SERVERS).filter(serverHost).map(k => [k, serverHost(k).address])], M.server, v => { M.server = v; M.zoom = null; render(); }),
+    M.server && h("a", { href: `#/server/${SERVERS[M.server]}` }, serverHost(M.server).name));
+}
+const slotOf = label => Object.keys(SERVERS).sort().indexOf(label) + 1 || SLOTS;
+function boardPage() {
+  setTimeout(loadBoard);
+  return [h("div", { class: "board-tools" }, serverPicker(),
+    h("div", { class: "head controls" }, segment(SPANS, M.zoom ? "" : M.span, v => { M.span = v; M.zoom = null; render(); }), M.zoom && h("button", { onclick: () => { M.zoom = null; render(); } }, "Reset zoom"),
+      !M.server && Object.keys(SERVERS).filter(serverHost).map(k => h("span", { class: "key", style: { "--c": `var(--series-${slotOf(k)})` } }, serverHost(k).address)),
+      h("div", { class: "end" }, h("span", { class: "muted" }, "Drag across any chart to zoom them all"),
+        h("label", { class: "pick" }, h("input", { type: "checkbox", checked: M.live, onchange: e => { M.live = e.target.checked; if (M.live) { const was = M.zoom; M.zoom = null; was ? render() : loadBoard(); } } }), " Live")))),
+    h("div", { id: "lastrun" }),
+    h("div", { id: "board" }, BOARD.map(([g, items]) => h("section", { "data-group": g }, h("div", { class: "head" }, h("h2", {}, g)), h("div", { class: "charts" }, items.map(([t, q, u]) =>
+      h("div", { class: "panel chart loading" }, h("div", { class: "title" }, h("h3", {}, h("button", { class: "link", title: "Open in Explore", onclick: () => explore(q, t, u) }, t)), h("span", { class: "now num" })), h("div", { class: "space" })))))))];
+}
+async function loadBoard() {
+  const me = ++M.seq, end = M.zoom ? M.zoom[1] : Math.floor(Date.now() / 1000), start = M.zoom ? M.zoom[0] : end - Number(M.span);
+  const marks = [], sections = [...document.querySelectorAll("#board section")];
+  lastRun(me);
+  await Promise.all(BOARD.map(async ([, items], g) => {
+    const cards = [...sections[g].querySelectorAll(".chart")];
+    const found = await Promise.all(items.map(async ([title, query, unit], i) => {
+      const card = cards[i], now = card.querySelector(".now");
+      try {
+        const d = await api(rangeUrl(query, start, end, M.server));
+        if (me !== M.seq || !card.isConnected) return true;
+        card.querySelectorAll(".space, .form-error").forEach(x => x.remove());
+        const series = d.series.sort((a, b) => slotOf(a.labels.server) - slotOf(b.labels.server)).map(s => ({ name: serverHost(s.labels.server)?.address || seriesName(s.labels), values: s.values, color: `var(--series-${slotOf(s.labels.server)})` }));
+        now.textContent = series.map(s => UNITS[unit](s.values.findLast(v => v != null))).join(" / ");
+        const mine = marks.length;
+        marks.push(null);
+        marks[mine] = lineChart(card, { times: d.times, series, format: UNITS[unit], cap: CAP[unit], label: title, onzoom: (a, b) => { M.zoom = [a, Math.max(b, a + 300)]; M.live = false; render(); },
+          onhover: at => marks.forEach((m, k) => { if (k !== mine) m?.(at); }) });
+        return series.length > 0;
+      } catch (e) {
+        if (me !== M.seq) return true;
+        now.textContent = ""; card.querySelector(".space")?.remove(); card.querySelector(".form-error")?.remove();
+        card.append(h("p", { class: "form-error" }, e.message));
+        return true;
+      } finally { if (me === M.seq) card.classList.remove("loading"); }
+    }));
+    if (me === M.seq) sections[g].hidden = g > 0 && !found.some(Boolean); // this server has no such database
+  }));
+}
+/* A standby server is nearly always off, so offer the last time it ran. */
+async function lastRun(me) {
+  const host = M.server && serverHost(M.server), box = $("#lastrun");
+  if (!host || host.status !== "standby" || M.zoom) return;
+  try {
+    const r = await api(`/api/prom/instant?query=${encodeURIComponent(`max(max_over_time(timestamp(up{server="${M.server}"} == 1)[15d:1m]))`)}`), at = r.series[0]?.value;
+    if (me !== M.seq || !box.isConnected) return;
+    box.replaceChildren(h("div", { class: "panel pad note-row" }, h("span", {}, at ? `${host.address} is switched off until it is needed. It last ran on ${stamp(at)}.` : `${host.address} is switched off until it is needed. It has not run in the last 15 days.`),
+      at && h("button", { onclick: () => { M.zoom = [Math.floor(at) - 3000, Math.floor(at) + 600]; M.live = false; render(); } }, "Show that run")));
+  } catch { /* the charts say what is wrong */ }
 }
 function explore(query, title, unit) {
   Object.assign(M, { tab: "explore", query: query.trim(), title, unit, zoom: null, data: null, slots: {}, shows: "" });
@@ -179,7 +258,9 @@ function pinnedCharts() {
   }));
   return h("section", {}, h("div", { class: "head" }, h("h2", {}, "Pinned charts"), h("div", { class: "end" }, h("a", { href: "#/metrics" }, "Add more"))), h("div", { class: "charts" }, cards));
 }
-setInterval(() => { if (M.live && location.hash === "#/metrics" && M.tab === "explore" && !document.hidden) runQuery(); }, 15000);
+setInterval(() => { if (M.live && location.hash === "#/metrics" && !document.hidden) { if (M.tab === "explore") runQuery(); else if (M.tab === "board") loadBoard(); } }, 20000);
+let redraw;
+addEventListener("resize", () => { clearTimeout(redraw); redraw = setTimeout(() => { if (location.hash !== "#/metrics") return; if (M.tab === "explore") drawQuery(); else if (M.tab === "board") loadBoard(); }, 300); });
 
 /* ---------- AWS ---------- */
 const monthStart = () => new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10), today = () => new Date().toISOString().slice(0, 10);

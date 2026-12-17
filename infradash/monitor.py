@@ -1,5 +1,6 @@
 import logging
 import os
+import subprocess
 import threading
 import time
 
@@ -46,6 +47,7 @@ class Monitor:
         self._add("aws", "AWS", every["aws"], AwsCollector(cfg["aws"]))
         self._add("backups", "Backups", every["backups"], BackupCollector(cfg["backups"]))
         self.seen, self.gone = {}, {}
+        self.mailer, self.mail, self.mail_lock = os.environ.get("ALERT_MAILER"), [], threading.Lock()
         for a in store.open_alerts():  # sources removed from the config
             if a["source"] not in self.sources:
                 store.close_alert(a["key"])
@@ -57,6 +59,8 @@ class Monitor:
         for s in self.sources.values():
             threading.Thread(target=self._loop, args=(s,), name=s.name, daemon=True).start()
         threading.Thread(target=self._prune, name="prune", daemon=True).start()
+        if self.mailer:
+            threading.Thread(target=self._mail, name="mail", daemon=True).start()
 
     def _loop(self, s):
         while True:
@@ -73,6 +77,28 @@ class Monitor:
         while True:
             self.store.prune(self.cfg["retention_days"])
             time.sleep(6 * 3600)
+
+    def _mail(self):
+        """At most one mail every ten minutes, so that one fault does not become thirty mails."""
+        while True:
+            time.sleep(60)
+            if self.send_mail():
+                time.sleep(540)
+
+    def send_mail(self):
+        with self.mail_lock:
+            lines, self.mail = self.mail, []
+        if not lines:
+            return False
+        new = [l for l in lines if l.startswith("CRITICAL")]
+        first = (new or lines)[0].split(": ", 1)[1]
+        subject = f"{first}{f' and {len(new) - 1} more' if len(new) > 1 else ''}" if new else f"Resolved: {first}"
+        try:
+            subprocess.run([self.mailer, "--subject", f"Infra dashboard: {subject}"[:180], "--level", "alert" if new else "ok"],
+                           input="\n".join(lines) + "\n\nhttps://system-admin.alcoverealty.in\n", text=True, timeout=60, capture_output=True)
+        except (OSError, subprocess.SubprocessError) as e:
+            log.error("alert mail failed: %s", type(e).__name__)
+        return True
 
     def check_now(self):
         remote.retry_now()
@@ -125,13 +151,13 @@ class Monitor:
                     worse = p["severity"] == "critical" and old["severity"] == "warning"
                     self.store.update_alert(key, p["severity"], p["message"], worse)
                     if worse:
-                        self.notify(f"CRITICAL: {p['message']}")
+                        self.notify(f"CRITICAL: {p['message']}", True)
                 continue
             self.seen[key] = self.seen.get(key, 0) + 1
             if self.seen[key] >= POLLS_TO_CHANGE or p.get("sticky"):  # events are seen only once
                 del self.seen[key]
                 self.store.open_alert(key, s.name, p["severity"], p["message"], p.get("sticky", False))
-                self.notify(f"{p['severity'].upper()}: {p['message']}")
+                self.notify(f"{p['severity'].upper()}: {p['message']}", p["severity"] == "critical")
         # A host that is down, or a failed check, says nothing about its other problems.
         blind = snap["status"] in ("unknown", "down")
         for key, a in opened.items():
@@ -141,9 +167,12 @@ class Monitor:
             if self.gone[key] >= POLLS_TO_CHANGE:
                 del self.gone[key]
                 self.store.close_alert(key)
-                self.notify(f"RESOLVED: {a['message']}")
+                self.notify(f"RESOLVED: {a['message']}", a["severity"] == "critical")
 
-    def notify(self, text):
+    def notify(self, text, mail=False):
+        if mail and self.mailer:
+            with self.mail_lock:
+                self.mail.append(text)
         url = os.environ.get("ALERT_WEBHOOK_URL")
         if not url:
             return

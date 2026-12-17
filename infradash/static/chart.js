@@ -27,7 +27,7 @@ function sparkline(values) {
   });
   return svg("svg", { viewBox: "0 0 64 16", class: "spark", "aria-hidden": "true" }, svg("path", { d, fill: "none", stroke: "currentColor", "stroke-width": 1.5, "stroke-linejoin": "round", "stroke-linecap": "round" }));
 }
-function lineChart(box, { times, series, format, max, label, height = 190, onzoom, cap = Infinity }) {
+function lineChart(box, { times, series, format, max, label, height = 190, onzoom, onhover, cap = Infinity }) {
   box.querySelector("svg")?.remove();
   box.querySelector(".tip")?.remove();
   const W = Math.max(260, box.clientWidth - 32), H = height, L = 58, R = 12, T = 8, B = 24;
@@ -77,7 +77,7 @@ function lineChart(box, { times, series, format, max, label, height = 190, onzoo
   tip.className = "tip"; tip.hidden = true;
   box.append(root, tip);
   let at = times.length - 1;
-  const show = i => {
+  const show = (i, quiet) => {
     at = Math.max(0, Math.min(times.length - 1, i));
     hair.setAttribute("visibility", "visible");
     hair.firstChild.setAttribute("x1", x(at)); hair.firstChild.setAttribute("x2", x(at));
@@ -86,6 +86,7 @@ function lineChart(box, { times, series, format, max, label, height = 190, onzoo
       dots[k].setAttribute("visibility", v == null ? "hidden" : "inherit");
       if (v != null) { dots[k].setAttribute("cx", x(at)); dots[k].setAttribute("cy", y(v)); }
     });
+    if (quiet) return;
     const when = new Date(times[at] * 1000).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false });
     const line = (text, color) => {
       const e = Object.assign(document.createElement("div"), { textContent: text });
@@ -119,17 +120,18 @@ function lineChart(box, { times, series, format, max, label, height = 190, onzoo
   }
   root.addEventListener("pointermove", e => {
     const i = index(e);
-    show(i);
+    show(i); onhover?.(i);
     if (from != null) {
       band.setAttribute("x", x(Math.min(from, i))); band.setAttribute("width", Math.abs(x(i) - x(from)));
       band.setAttribute("visibility", "visible");
     }
   });
-  root.addEventListener("pointerleave", hide);
+  root.addEventListener("pointerleave", () => { hide(); onhover?.(null); });
   root.addEventListener("focus", () => { if (root.matches(":focus-visible")) show(at); });
   root.addEventListener("blur", hide);
   root.addEventListener("keydown", e => {
     const step = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
     if (step) { e.preventDefault(); show(at + step); }
   });
+  return i => i == null ? hide() : show(i, true); // marks the same moment when another chart is hovered
 }
