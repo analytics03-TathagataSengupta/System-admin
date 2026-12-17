@@ -1,0 +1,408 @@
+# =============================================================================
+#  /etc/caddy/Caddyfile on the DB SERVER -- which since 05-Oct-2026 is also the
+#  front door (the old lb, i-0817399818e322947, is retired; its Elastic IP
+#  98.130.91.176 moved here) and the image builder.
+#
+#  Three jobs:
+#    1. Front door for togetherwecan (and every generated app hostname): prod
+#       first, the standby only while prod fails its health check.
+#    2. GitHub's builder webhook -> this host's Jenkins (localhost only otherwise).
+#    3. Internal endpoints -- builder results and prod-status -- on the private
+#       addresses only: 10.10.0.1 (wg0: prod) and 192.168.1.12 (subnet: standby).
+#
+#  MySQL on this host is NOT reachable through Caddy and is fenced by the host
+#  firewall (deploy/db/firewall.sh).
+# =============================================================================
+{
+	email systems@alcoverealty.in
+	# On-demand TLS: issue a certificate only for a hostname on the allow-list at
+	# http://127.0.0.1:9180, which is in the generated alcove-apps.caddy below.
+	on_demand_tls {
+		ask http://127.0.0.1:9180/check
+	}
+}
+
+# --- internal endpoints: private networks only --------------------------------
+http://10.10.0.1, http://192.168.1.12 {
+	@private remote_ip 10.10.0.0/24 192.168.1.0/27
+	handle @private {
+		root * /var/lib/alcove-builder
+		# up/down: whether prod answers (the watchdog, /var/lib/alcove-watchdog);
+		# the standby's failover monitor acts only on an explicit "down".
+		handle /_alcove/prod-status {
+			root * /var/lib/alcove-watchdog
+			rewrite * /prod-status
+			file_server
+		}
+		handle /_alcove/builder-status {
+			rewrite * /builder-status
+			file_server
+		}
+		handle /_alcove/builder-result {
+			rewrite * /status
+			file_server
+		}
+		# Per-commit build results, newest last (alcove-builder-result).
+		handle /_alcove/builder-results {
+			rewrite * /results
+			file_server
+		}
+		# restoring/ready: a rebuilt DB server's restore (bootstrap/db-server.sh); the
+		# app server holds its first deploys until "ready". Absent on a normal day.
+		handle /_alcove/db-status {
+			rewrite * /db-status
+			file_server
+		}
+		handle /_alcove/current-tag {
+			rewrite * /last_sha
+			file_server
+		}
+		handle /_alcove/apps-registry {
+			rewrite * /apps-registry
+			file_server
+		}
+		handle /_alcove/standby-sites {
+			rewrite * /standby-sites
+			file_server
+		}
+		# The load balancer at a glance (alcove-lb-members; alcove-lb-status prints it).
+		handle /_alcove/lb-status {
+			root * /var/lib/alcove-lb
+			rewrite * /status.json
+			file_server
+		}
+		handle /_alcove/master-env.enc {
+			rewrite * /master-env.enc
+			file_server
+		}
+		respond 404
+	}
+	respond 403
+}
+
+# --- load balancing over the app servers (since 13-Oct-2026) ------------------
+# Which app servers are IN SERVICE is decided by alcove-lb-members (a separate
+# service on this host): a server joins once its /_alcove/ready answers (it is
+# up and every app on it answers) and leaves when that stops, when it is drained
+# (/etc/alcove/lb/drain-<name>), or when it shuts down cleanly. It writes the
+# upstream list and the weights to /etc/caddy/alcove-members.caddy and reloads.
+# Powering the standby on and off is a different job (alcove-watchdog).
+#
+# Three ways a hostname or path is served (the generated blocks pick one through
+# APP_LB in each app.conf; togetherwecan's paths are below):
+#   alcove_balanced  every server in service, weighted, sticky per user
+#   alcove_prod      prod only, never the standby (prayas: too heavy for it)
+#   alcove_pinned    prod first, the standby only when prod is gone -- services
+#                    that exist only on prod, or keep state in one process (MCP)
+#   alcove_lease     the server whose EDP holds its lease first, the others as
+#                    fallback (order from alcove-lb-members, which also moves
+#                    the lease off a server that leaves service)
+# Each import passes the hostname and the health path, so every app is checked
+# separately on every server: a struggling app moves off that server alone.
+(alcove_tls_to_apps) {
+	# Host is what the app server routes on.
+	header_up Host {host}
+	header_up X-Alcove-Client-IP {http.request.remote.host}
+	header_up X-Alcove-Client-Port {http.request.remote.port}
+
+	transport http {
+		tls
+		tls_server_name togetherwecan.alcoverealty.in
+		# The app servers present certificates for the public names, dialled
+		# here by private address; the tunnel/subnet is the trust boundary.
+		tls_insecure_skip_verify
+	}
+}
+
+(alcove_balanced) {
+	reverse_proxy {
+		# Per hostname (alcove-lb-members' version gate): normally every server
+		# in service; while the servers serve different code for this hostname,
+		# only the one whose code went live last.
+		import /etc/caddy/members/{args[0]}.caddy
+		health_uri      {args[1]}
+		health_headers {
+			Host {args[0]}
+		}
+		health_interval 5s
+		health_timeout  4s
+		health_fails    2
+		health_passes   2
+		# A request that cannot reach one server is tried on the other.
+		lb_try_duration 8s
+		lb_try_interval 250ms
+		# Passive failure counts are kept per server ADDRESS and shared by every
+		# site that uses it, so only connection failures count here (a real
+		# server problem), and it takes 3 within 20 s. An app answering 5xx is
+		# judged by its own active health check above, not by this.
+		fail_duration   20s
+		max_fails       3
+		import alcove_tls_to_apps
+	}
+}
+
+(alcove_pinned) {
+	reverse_proxy {
+		# Prod first, the others after it, drained servers last (generated by
+		# alcove-lb-members from /etc/alcove/app-servers).
+		import /etc/caddy/alcove-pinned.caddy
+		lb_policy first
+		health_uri      {args[1]}
+		health_headers {
+			Host {args[0]}
+		}
+		health_interval 10s
+		health_timeout  5s
+		lb_try_duration 5s
+		fail_duration   30s
+		import alcove_tls_to_apps
+	}
+}
+
+(alcove_prod) {
+	# Prod ONLY (deploy/lb/extra-hostnames.conf policy "prod"): services too heavy
+	# for the standby. No health check and no fallback: with one server there is
+	# nothing to choose, and a failing check would only turn slow pages into 503s.
+	reverse_proxy https://10.10.0.2 {
+		lb_try_duration 5s
+		lb_try_interval 250ms
+		import alcove_tls_to_apps
+	}
+}
+
+(alcove_lease) {
+	reverse_proxy {
+		# The lease holder first, every other server after it (written by
+		# alcove-lb-members from the lease row). Both servers run every live
+		# project (the platform's reconciler keeps the other one warm) and serve
+		# the same database, so if the holder stops answering the next server
+		# takes over at once -- no request waits for the lease to move.
+		import /etc/caddy/alcove-lease.caddy
+		health_uri      {args[1]}
+		health_headers {
+			Host {args[0]}
+		}
+		health_interval 5s
+		health_timeout  4s
+		health_fails    2
+		lb_try_duration 8s
+		lb_try_interval 250ms
+		fail_duration   30s
+		import alcove_tls_to_apps
+	}
+}
+
+togetherwecan.alcoverealty.in {
+	encode zstd gzip
+	tls {
+		on_demand
+	}
+	# GitHub's webhook for the image builder on this host. Only this path reaches
+	# Jenkins from outside, and only its github-webhook endpoint, which takes no
+	# action itself -- it makes Jenkins poll GitHub now.
+	handle /builder-webhook* {
+		rewrite * /jenkins/github-webhook/
+		reverse_proxy 127.0.0.1:8090
+	}
+	# The admin tools moved to https://system-admin.alcoverealty.in (26-Oct-2026):
+	# Grafana, Prometheus, Jenkins (and its /jenkins-standby, /jenkins-prod
+	# switches) and the ops dashboard. Here they no longer exist -- no redirect
+	# (owner's decision) -- and the 404 must stay: without it these paths would
+	# fall through to the balanced route, and the app servers' togetherwecan site
+	# still serves them, bypassing system-admin's office/VPN restriction. The one
+	# exception is GitHub's webhook for prod's Jenkins (@prod_only below).
+	@moved_to_admin {
+		path /grafana /grafana/* /prometheus /prometheus/* /jenkins /jenkins/* /jenkins-standby /jenkins-prod /ops /ops/*
+		not path /jenkins/github-webhook /jenkins/github-webhook/*
+	}
+	handle @moved_to_admin {
+		respond 404
+	}
+	# The app servers' /_alcove/* endpoints are for this host's controllers,
+	# which call the servers directly. From the internet they do not exist.
+	handle /_alcove/* {
+		respond 404
+	}
+	# Prod ONLY, never the standby (decided 14-Oct-2026): the AI model and the
+	# report finder run only on prod and are too heavy for the standby. While prod
+	# is down these are down. (Grafana and Prometheus: system-admin, below.)
+	@prod_strict path /llm /llm/* /report-finder /report-finder/*
+	handle @prod_strict {
+		import alcove_prod togetherwecan.alcoverealty.in /
+	}
+	# Paths served by things that exist only on prod (host services, not
+	# deploy-system apps yet), or that keep their state in one process (MCP's
+	# OAuth and sign-in codes). Prod first; the standby only when prod is gone.
+	@prod_only path /gseetapi /gseetapi/* /gsheetapi* /taskscreate /taskscreate/* /jenkins/github-webhook /jenkins/github-webhook/* /mcp /mcp/* /authorize /token /register /revoke /signin /signin/* /auth/google/* /.well-known/oauth-*
+	handle @prod_only {
+		import alcove_pinned togetherwecan.alcoverealty.in /
+	}
+	handle {
+		import alcove_balanced togetherwecan.alcoverealty.in /
+	}
+	log {
+		output file /var/log/caddy/alcove.access.log
+	}
+}
+
+# --- system-admin.alcoverealty.in: the admin tools (26-Oct-2026) ---------------
+# Moved off togetherwecan. Reachable ONLY from the office lines and the VPN:
+#   office  103.24.190.162, 115.246.128.138, 150.129.178.94 (the same lines as
+#           /etc/alcove/ops-allow -- keep the two lists in step)
+#   VPN     10.10.0.0/24: a VPN device resolves this name to 10.10.0.1 (a hosts-file
+#           line "10.10.0.1 system-admin.alcoverealty.in"); the backup machine
+#           10.10.0.7 is refused by the host firewall before it gets here
+# Everyone else gets a plain 404. Each tool keeps its own login on top.
+#   /grafana/  /prometheus/   prod only (they run only there; down while prod is)
+#   /jenkins/                 prod's Jenkins; /jenkins-standby and /jenkins-builder
+#                             switch THIS browser to the standby's or this host's
+#                             (image builder) Jenkins by cookie; /jenkins-prod back.
+#                             Each Jenkins shows a banner naming its server.
+#   /ops/                     the ops dashboard on this host (its own allow-list
+#                             and login, /etc/caddy/alcove-ops-auth.caddy)
+#   /                         opens the Infra Dashboard at /infra/ (127.0.0.1:8088 on
+#                             this host, its own login): servers, sites, alerts,
+#                             metrics, logs, AWS, and links to the tools below
+#   /tools                    the plain list of tools, for when the dashboard is down
+#   /pipeline/                read-only: each commit from push to live (static
+#                             page, data by alcove-pipeline-collect, 06-Nov-2026)
+#   /sonarqube/               SonarQube on the 8.7 test server (06-Nov-2026,
+#                             deploy/testserver). 8.7 publishes it on 10.10.0.7:9000
+#                             and drops every source but this host; its own login.
+# The Host header stays system-admin.alcoverealty.in all the way, so each tool
+# builds its links for it: prod and the standby serve it from
+# vhosts.d/system-admin.caddy (deploy/prod/system-admin.caddy).
+system-admin.alcoverealty.in {
+	encode zstd gzip
+	header {
+		X-Robots-Tag "noindex, nofollow"
+		-Server
+	}
+	@outsider not remote_ip 103.24.190.162/32 115.246.128.138/32 150.129.178.94/32 10.10.0.0/24
+	handle @outsider {
+		respond 404
+	}
+	handle / {
+		redir * /infra/ 302
+	}
+	handle /tools {
+		header Content-Type "text/html; charset=utf-8"
+		respond <<HTML
+			<!doctype html><meta charset="utf-8"><title>Alcove system admin</title>
+			<style>body{font:16px system-ui,sans-serif;margin:40px;line-height:1.8}</style>
+			<h1>Alcove system admin</h1>
+			<ul>
+			<li><a href="/infra/"><b>Infra dashboard</b></a>: servers, sites, alerts, metrics, logs and AWS in one place</li>
+			<li><a href="/pipeline/"><b>Pipeline</b></a>: every commit from push to live (tests on 8.7, release gate, image build, deploy)</li>
+			<li><a href="/grafana/">Grafana</a> (prod)</li>
+			<li><a href="/prometheus/">Prometheus</a> (prod)</li>
+			<li><a href="/jenkins-prod">Jenkins: prod</a> &middot; <a href="/jenkins-standby">standby</a> &middot; <a href="/jenkins-builder">image builder</a></li>
+			<li><a href="/ops/">Ops dashboard</a></li>
+			<li><a href="/sonarqube/">SonarQube</a> (8.7 test server)<ul>
+				<li><b>Commit check</b> (decides the build): <a href="/sonarqube/project/issues?id=together-we-can&amp;tags=this-change&amp;resolved=false">issues on the last commit's changed lines</a> &middot; <a href="/sonarqube/project/issues?id=together-we-can&amp;tags=sql&amp;resolved=false">its query issues</a></li>
+				<li><b>Full code audit</b> (on demand, never blocks): <a href="/sonarqube/dashboard?id=together-we-can-audit">overview</a> &middot; <a href="/sonarqube/project/issues?id=together-we-can-audit&amp;tags=sql&amp;resolved=false">all query issues (SQL EXPLAIN)</a></li>
+			</ul></li>
+			</ul>
+			HTML 200
+	}
+	# Infra Dashboard. The path is kept (no handle_path): the app knows it lives under
+	# /infra (INFRADASH_BASE_PATH in infradash.service).
+	handle /infra {
+		redir * /infra/ 308
+	}
+	handle /infra/* {
+		reverse_proxy 127.0.0.1:8088
+	}
+	handle /ops/* {
+		route {
+			import /etc/caddy/alcove-ops-auth*.caddy
+			respond 404
+		}
+	}
+	handle /_alcove/* {
+		respond 404
+	}
+	handle /jenkins-standby {
+		header Set-Cookie "alcove_jenkins=standby; Path=/jenkins; Max-Age=43200; Secure; HttpOnly; SameSite=Lax"
+		redir * /jenkins/ 302
+	}
+	handle /jenkins-builder {
+		header Set-Cookie "alcove_jenkins=builder; Path=/jenkins; Max-Age=43200; Secure; HttpOnly; SameSite=Lax"
+		redir * /jenkins/ 302
+	}
+	handle /jenkins-prod {
+		header Set-Cookie "alcove_jenkins=; Path=/jenkins; Max-Age=0; Secure; HttpOnly; SameSite=Lax"
+		redir * /jenkins/ 302
+	}
+	@jenkins_standby {
+		path /jenkins /jenkins/*
+		header_regexp Cookie (^|;\s*)alcove_jenkins=standby(;|$)
+	}
+	handle @jenkins_standby {
+		reverse_proxy {
+			import /etc/caddy/alcove-jenkins-standby.caddy
+			lb_try_duration 5s
+			import alcove_tls_to_apps
+		}
+	}
+	@jenkins_builder {
+		path /jenkins /jenkins/*
+		header_regexp Cookie (^|;\s*)alcove_jenkins=builder(;|$)
+	}
+	handle @jenkins_builder {
+		reverse_proxy 127.0.0.1:8090
+	}
+	@sonarqube path /sonarqube /sonarqube/*
+	handle @sonarqube {
+		reverse_proxy 10.10.0.7:9000 {
+			# 8.7 is a single test box: if it is down, say so quickly
+			transport http {
+				dial_timeout 5s
+			}
+		}
+	}
+	# The test server's buttons (11-Nov-2026, deploy/previews): Take / Release /
+	# Check, each person with their own password (alcove-preview-gate passwd);
+	# alcove-preview-api learns who pressed from X-Preview-User.
+	handle /pipeline/api/* {
+		basic_auth {
+			import /etc/caddy/preview-users.caddy
+		}
+		reverse_proxy 127.0.0.1:8095 {
+			header_up X-Preview-User {http.auth.user.id}
+		}
+	}
+	# The pipeline page (06-Nov-2026): static files + state.json written every 15 s
+	# by alcove-pipeline-collect. Read-only, so no login beyond the allow-list above.
+	handle /pipeline {
+		redir * /pipeline/ 308
+	}
+	handle_path /pipeline/* {
+		root * /srv/alcove-pipeline
+		header {
+			Content-Security-Policy "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+			Cache-Control "no-store"
+			X-Content-Type-Options "nosniff"
+		}
+		file_server
+	}
+	@jenkins path /jenkins /jenkins/*
+	handle @jenkins {
+		import alcove_pinned system-admin.alcoverealty.in /jenkins/login
+	}
+	@monitoring path /grafana /grafana/* /prometheus /prometheus/*
+	handle @monitoring {
+		import alcove_prod system-admin.alcoverealty.in /
+	}
+	handle {
+		respond 404
+	}
+	log {
+		output file /var/log/caddy/system-admin.access.log
+	}
+}
+
+# Generated from every <app>/deploy/app.conf by alcove-apps-sync lb (timer): the
+# on-demand allow-list (http://127.0.0.1:9180) and the shared site block for
+# every other app hostname. A glob, so Caddy still starts before the first sync.
+import /etc/caddy/alcove-apps*.caddy

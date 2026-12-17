@@ -1,0 +1,34 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "InfraDashboardRead",
+      "Effect": "Allow",
+      "Action": [
+        "acm:ListCertificates", "acm:DescribeCertificate",
+        "autoscaling:DescribeAutoScalingGroups",
+        "backup:List*",
+        "ce:GetCostAndUsage", "ce:GetCostForecast",
+        "cloudtrail:LookupEvents", "cloudtrail:DescribeTrails", "cloudtrail:GetTrailStatus",
+        "cloudwatch:DescribeAlarms", "cloudwatch:DescribeAlarmHistory", "cloudwatch:GetMetricData",
+        "cloudwatch:GetMetricStatistics", "cloudwatch:ListMetrics", "cloudwatch:ListDashboards",
+        "ec2:DescribeInstances", "ec2:DescribeInstanceStatus", "ec2:DescribeVolumes", "ec2:DescribeVolumeStatus",
+        "ec2:DescribeSnapshots", "ec2:DescribeImages", "ec2:DescribeSecurityGroups", "ec2:DescribeSecurityGroupRules",
+        "ec2:DescribeAddresses", "ec2:DescribeVpcs", "ec2:DescribeSubnets", "ec2:DescribeRouteTables",
+        "ec2:DescribeNetworkInterfaces", "ec2:DescribeRegions",
+        "ecr:DescribeRepositories", "ecr:DescribeImages", "ecr:ListImages",
+        "elasticloadbalancing:Describe*",
+        "guardduty:ListDetectors", "guardduty:ListFindings", "guardduty:GetFindings",
+        "iam:ListUsers", "iam:ListRoles", "iam:ListAccessKeys", "iam:ListMFADevices", "iam:GetAccountSummary",
+        "logs:DescribeLogGroups", "logs:DescribeLogStreams", "logs:FilterLogEvents",
+        "rds:DescribeDBInstances", "rds:DescribeDBSnapshots", "rds:DescribeEvents",
+        "route53:ListHostedZones", "route53:ListHealthChecks",
+        "s3:ListAllMyBuckets", "s3:GetBucketLocation", "s3:GetBucketVersioning", "s3:GetEncryptionConfiguration",
+        "s3:GetBucketPublicAccessBlock",
+        "secretsmanager:ListSecrets",
+        "ssm:DescribeInstanceInformation"
+      ],
+      "Resource": "*"
+    }
+  ]
+}

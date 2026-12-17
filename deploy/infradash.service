@@ -1,0 +1,25 @@
+[Unit]
+Description=Infra Dashboard
+After=network-online.target wg-quick@wg0.service docker.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+User=infradash
+WorkingDirectory=/opt/infradash
+Environment=INFRADASH_HOST=127.0.0.1
+Environment=INFRADASH_BASE_PATH=/infra
+Environment=INFRADASH_DATA=/var/lib/infradash/data
+ExecStart=/opt/infradash/venv/bin/python manage.py run
+Restart=always
+RestartSec=10
+ProtectSystem=strict
+ReadWritePaths=/var/lib/infradash
+ProtectHome=yes
+PrivateTmp=yes
+# This server also runs the databases, so never compete with them for memory.
+MemoryMax=400M
+OOMScoreAdjust=800
+
+[Install]
+WantedBy=multi-user.target

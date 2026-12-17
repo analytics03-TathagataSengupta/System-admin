@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sign in · Infra Dashboard</title>
+  <link rel="icon" href="{{ url_for('static', filename='icon.svg') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
+</head>
+<body>
+<main class="login">
+  <h1>Infra Dashboard</h1>
+  {% if no_users %}
+  <p>No users yet. Create one in a terminal, in the project folder:</p>
+  <pre>python3 manage.py user yourname</pre>
+  {% else %}
+  <form method="post">
+    <label>User name <input name="user" autocomplete="username" required autofocus></label>
+    <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+    {% if error %}<p class="form-error" role="alert">{{ error }}</p>{% endif %}
+    <button class="primary">Sign in</button>
+  </form>
+  {% endif %}
+</main>
+</body>
+</html>

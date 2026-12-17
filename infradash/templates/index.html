@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf" content="{{ csrf }}">
+  <meta name="base" content="{{ base }}">
+  <title>Infra Dashboard</title>
+  <link rel="icon" href="{{ url_for('static', filename='icon.svg') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="#/">Infra Dashboard</a>
+  <nav aria-label="Pages">
+    <a href="#/" data-page="overview">Overview</a>
+    <a href="#/sites" data-page="sites">Sites</a>
+    <a href="#/metrics" data-page="metrics">Metrics</a>
+    <a href="#/aws" data-page="aws">AWS</a>
+    <a href="#/activity" data-page="activity">Activity</a>
+  </nav>
+  <div class="top-right">
+    <button id="find" aria-keyshortcuts="Control+K">Find <kbd>Ctrl K</kbd></button>
+    <button id="check">Check now</button>
+    <button id="logout" class="quiet" title="Signed in as {{ user }}">Sign out</button>
+  </div>
+</header>
+<p id="offline" class="banner" role="alert" hidden></p>
+<main id="view" data-gateway="{{ gateway }}" data-region="{{ region }}" data-prometheus="{{ prometheus }}" data-relay="{{ relay }}" data-admin="{{ door.admin or '' }}" data-tools="{{ (door.tools or [])|tojson|forceescape }}" data-checks="{{ checks|tojson|forceescape }}"><p class="muted">Loading…</p></main>
+<div id="toast" role="status" hidden></div>
+<dialog id="confirm">
+  <form method="dialog">
+    <h2></h2><p class="what"></p>
+    <label><span class="prompt"></span><input autocomplete="off" spellcheck="false"></label>
+    <div class="buttons"><button value="no" class="quiet">Cancel</button><button value="yes" class="danger" disabled></button></div>
+  </form>
+</dialog>
+<dialog id="logs">
+  <div class="head"><h2></h2><div class="end">
+    <label class="pick lines">Lines <select name="lines"><option>200</option><option>500</option><option>2000</option></select></label>
+    <label class="pick follow"><input type="checkbox" name="follow"> Follow</label>
+    <button type="button" class="copy">Copy</button>
+    <button type="button" class="close">Close</button></div></div>
+  <input name="filter" type="search" placeholder="Filter lines" aria-label="Filter lines">
+  <pre tabindex="0"></pre>
+</dialog>
+<dialog id="palette" aria-label="Find">
+  <input type="text" role="combobox" aria-expanded="true" aria-controls="found" autocomplete="off" spellcheck="false" placeholder="Server, container, service, metric or AWS command" aria-label="Find">
+  <ul id="found" role="listbox"></ul>
+</dialog>
+<script src="{{ url_for('static', filename='chart.js') }}"></script>
+<script src="{{ url_for('static', filename='app.js') }}"></script>
+<script src="{{ url_for('static', filename='tools.js') }}"></script>
+</body>
+</html>

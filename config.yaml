@@ -1,0 +1,157 @@
+# Infra Dashboard configuration. Secrets go in .env, never here.
+# Restart the app after editing.
+
+server:
+  host: 127.0.0.1        # only this machine. Use the VPN address to share it, e.g. 10.10.0.5
+  port: 8088
+  base_path: ""          # "/infra" when a proxy on the same machine serves it under that path
+
+poll_seconds:
+  hosts: 30
+  deep: 120       # containers, services, crashes, break-in signs, firewall rules
+  internet: 60
+  aws: 300
+  frontdoor: 120
+  backups: 600
+
+retention_days: 14
+
+# Percentages. cpu is judged on two polls in a row, like every other alert.
+thresholds:
+  cpu:    {warning: 85, critical: 95}
+  memory: {warning: 85, critical: 95}
+  disk:   {warning: 80, critical: 90}
+
+# How to reach each server. The machine running the dashboard is recognised by its
+# address and checked directly, without SSH.
+# password_env names the .env variable for servers that want a password after the key.
+# Until it is filled in, no login is attempted. SSH_KEY_FILE in .env replaces every key here.
+ssh:
+  database:    {host: 10.10.0.1, user: ubuntu, key: ~/.ssh/alcove_db_key.pem, password_env: SSH_PASSWORD_DATABASE}
+  alcove-app:  {host: 10.10.0.2, user: tathagata, key: ~/.ssh/alcove_app_server.pem, password_env: SSH_PASSWORD_ALCOVE_APP}
+  aws-app:     {host: 10.10.0.6, user: ubuntu, key: ~/.ssh/alcove_app_server.pem}
+  test-backup: {host: 10.10.0.7, port: 2222, user: tathagata, key: ~/.ssh/alcove_app_server.pem, password_env: SSH_PASSWORD_TEST_BACKUP}
+
+security:
+  # A login from anywhere else raises a critical alert.
+  trusted_networks: [10.10.0.0/24, 192.168.0.0/16, 172.16.0.0/12, 127.0.0.0/8]
+  ssh_failures: 10     # failed logins from one address between two checks
+  attack_burst: 1000   # firewall hits from one address between two checks
+
+hosts:
+  - id: lb-db
+    name: Primary load balancer + DB
+    address: 10.10.0.1
+    role: Load balancer, database
+    node_exporter: 9100
+    checks:
+      - {name: PostgreSQL port, type: tcp, port: 5432}
+      - {name: MySQL, type: mysql_exporter, port: 9104}
+    ssh: database
+    services: []         # systemd units that may be restarted from here
+    watch: [mysql, mssql-server, postgresql@16-main, caddy, ssh]  # watched only
+    ignore_failed: [alcove-failover-drill]   # watched under backups below
+
+  - id: baremetal
+    name: Bare-metal server
+    address: 10.10.0.2
+    role: Application server, path to the FortiGate
+    node_exporter: 9100
+    checks: []
+    ssh: alcove-app
+    services: [caddy, grafana-server, prometheus, jenkins, fortigate-syslog]   # watched, and may be restarted from here
+    watch: [docker, ssh, node_exporter, alcove-dbwatch, alcove-wa-alert, prayas-rag, task-generator]   # watched only
+    vms: [HighRise_ERP_Windows_Server]
+    ignore_containers: []   # app names, without -blue or -green
+    # Any other service systemd marks as failed raises a warning, except these.
+    # alcove-backup is watched under backups below.
+    ignore_failed: [systemd-networkd-wait-online, alcove-backup]
+
+  - id: aws-failover
+    name: AWS failover
+    address: 10.10.0.6
+    role: Failover for the bare-metal server
+    standby_for: baremetal   # normally off; alerts only if that server is down and this one is not up
+    node_exporter: 9100
+    checks: []
+    ssh: aws-app
+    services: []
+    watch: [docker, ssh]
+
+  - id: test-backup
+    name: Test + backup server
+    address: 10.10.0.7
+    role: Test server, SQL backups, S3 attachment backups
+    node_exporter: null  # not installed there, so readings come over SSH
+    checks: []
+    ssh: test-backup
+    services: []
+    watch: [docker, ssh, mysql, postgresql@16-main, fail2ban]
+    ignore_failed: [systemd-networkd-wait-online]
+
+  - id: windows-vm
+    name: Windows VM (HighRise ERP)
+    address: 10.10.0.21
+    role: Windows server running on the bare-metal server
+    checks:
+      - {name: SQL Server, type: mssql, port: 1433}
+      - {name: Remote Desktop, type: tcp, port: 3389}
+
+  - id: mssql
+    name: SQL Server used by the Windows VM
+    address: 10.10.0.12
+    role: The Windows VM keeps connecting to it
+    checks:
+      - {name: SQL Server, type: mssql, port: 1433}
+
+internet:
+  # ssh   = run the probes on via_ssh, the machine that can reach the firewall
+  # local = run them here (use this if the dashboard itself runs on 10.10.0.2)
+  mode: ssh
+  via_ssh: alcove-app
+  gateway: 192.168.8.1   # the FortiGate as seen from 10.10.0.2 (192.168.1.1 is not reachable from there)
+  ping_targets: [1.1.1.1, 8.8.8.8]
+  dns_name: google.com
+  latency_warning_ms: 150
+  loss_warning_percent: 10
+  fortigate:
+    port: 443
+    wan_interfaces: [wan1, wan2, internal5]   # JIO, SITI, SITI 2
+    verify_tls: false    # or a path to the FortiGate's CA certificate
+
+# The Caddy front door on 10.10.0.1. App sites come from its own registry.
+frontdoor:
+  via_ssh: database
+  extra_sites:
+    - {host: togetherwecan.alcoverealty.in}
+    - {host: prayas.alcoverealty.in, mode: prod}
+  admin: https://system-admin.alcoverealty.in   # opens from the office lines and the VPN only
+  tools:
+    - [Pipeline, /pipeline/]
+    - [Grafana, /grafana/]
+    - [Prometheus, /prometheus/]
+    - ["Jenkins: production", /jenkins-prod]
+    - ["Jenkins: standby", /jenkins-standby]
+    - ["Jenkins: image builder", /jenkins-builder]
+    - [Ops dashboard, /ops/]
+    - [SonarQube, /sonarqube/]
+
+prometheus:
+  url: http://10.10.0.2:9090
+
+aws:
+  region: ap-south-2
+  via_ssh: database      # the AWS CLI runs on 10.10.0.1 and uses that server's role
+  managed_instances: []  # EC2 IDs that may be started, stopped or rebooted from here
+
+backups:
+  # unit = a systemd job: its last result and when it finished.
+  # path = a folder (its newest file is judged) or a file; add min_size_mb to catch empty dumps.
+  jobs:
+    - {name: "Database dumps, binlogs and attachments from S3", ssh: test-backup, unit: alcove-backup-pull.service, max_age_hours: 26}
+    - {name: "MySQL binlogs from S3", ssh: test-backup, unit: alcove-backup-binlogs.service, max_age_hours: 1}
+    - {name: "Attachments from S3", ssh: test-backup, unit: alcove-backup-attachments.service, max_age_hours: 9}
+    - {name: "Local production copy: replay binlogs", ssh: test-backup, unit: alcove-localdb-replay.service, max_age_hours: 1}
+    - {name: "Test database refresh", ssh: test-backup, unit: alcove-testdb-refresh.service, max_age_hours: 27}
+    - {name: "Keys, app data and config (bare metal)", ssh: alcove-app, unit: alcove-backup.service, max_age_hours: 26}
+    - {name: "Weekly failover test", ssh: database, unit: alcove-failover-drill.service, max_age_hours: 170}
