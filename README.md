@@ -28,17 +28,20 @@ On a new machine: `pip install -r requirements.txt`, copy `.env.example` to `.en
 
 Enlarge its disk first: the installer stops if less than 2 GB is free. `10.10.0.1` can reach every other server and stays up when `10.10.0.2` fails. `10.10.0.6` is off until then, and `10.10.0.7` cannot reach the others.
 
+The repository is cloned at `/srv/System-admin` on that server, with its own `.env` (mode 600, never committed).
+
 ```bash
-rsync -a --exclude data --exclude __pycache__ --exclude .vscode ./ database:infradash-setup/    # includes .env
-ssh -t database 'cd infradash-setup && sudo bash deploy/install.sh && rm .env'
+cd /srv/System-admin && sudo git pull
+sudo bash deploy/install.sh              # prints an SSH key to add on 10.10.0.2 and 10.10.0.7
+sudo bash deploy/install.sh key-added    # starts it, once the key is there
 ```
 
-`database` is the entry in your `~/.ssh/config`. The script creates an `infradash` user with its own SSH key, installs the app in `/opt/infradash` and starts it on `127.0.0.1:8088`. It prints the three remaining steps. Run it again to update.
+It runs as its own `infradash` user from `/opt/infradash`, on `127.0.0.1:8088`. To update later, pull and run `deploy/install.sh` again.
 
 **Caddy** then makes it the front page of `https://system-admin.alcoverealty.in`, from the office lines and the VPN only:
 
 ```bash
-ssh -t database 'cd infradash-setup && sudo bash deploy/caddy.sh'
+cd /srv/System-admin && sudo bash deploy/caddy.sh
 ```
 
 That address opens the dashboard at `/infra/`. Grafana, Jenkins, SonarQube and the other tools keep their addresses, and the old list of links moves to `/tools`. The script stops if the live Caddyfile differs from the one `deploy/Caddyfile` was made from, keeps a backup, and puts it back if the new file does not load.

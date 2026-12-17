@@ -30,6 +30,22 @@ key="$home/.ssh/id_ed25519"
 [ -f "$key" ] || sudo -u infradash ssh-keygen -q -t ed25519 -N '' -C "infradash@$(hostname)" -f "$key"
 grep -q '^SSH_KEY_FILE=' "$app/.env" || printf '\nSSH_KEY_FILE=%s\n' "$key" >> "$app/.env"
 
+# Never start with a key that the other servers refuse: repeated refused logins can get this
+# server banned by fail2ban, and 10.10.0.2 and 10.10.0.7 are what it has to reach.
+if [ ! -f "$home/key-added" ]; then
+  if [ "${1:-}" != key-added ]; then
+    cat <<MSG
+
+Installed, not started. Add this key to ~/.ssh/authorized_keys for tathagata on 10.10.0.2 and 10.10.0.7:
+from="10.10.0.1" $(cat "$key.pub")
+
+Then run: sudo bash deploy/install.sh key-added
+MSG
+    exit 0
+  fi
+  touch "$home/key-added"
+fi
+
 install -m 644 deploy/infradash.service /etc/systemd/system/infradash.service
 systemctl daemon-reload
 systemctl enable -q infradash
@@ -37,14 +53,11 @@ systemctl restart infradash
 
 cat <<MSG
 
-Installed. Three steps are left:
+Running. Two steps are left:
 
 1. Create your login:
    cd $app && sudo -u infradash INFRADASH_DATA=$home/data venv/bin/python manage.py user YOURNAME
 
-2. Add this key to ~/.ssh/authorized_keys for tathagata on 10.10.0.2 and 10.10.0.7:
-   $(cat "$key.pub")
-
-3. Make it the front page of system-admin.alcoverealty.in:
+2. Make it the front page of system-admin.alcoverealty.in:
    sudo bash deploy/caddy.sh
 MSG
